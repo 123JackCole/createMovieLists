@@ -151,9 +151,9 @@ const createList = async (accessToken, listTitle, listDescription) => {
     const FN_NAME = "createList";
     try {
         // console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] Checking if list "${listTitle}" already exists...`);
-        const existingListId = await getListId(accessToken, listTitle); // Uses fetchWithRetry
-        if (existingListId) {
-            const errorMessage = `Failed to create list: The list named "${listTitle}" already exists with ID ${existingListId}.`;
+        const existingList = await findList(accessToken, listTitle); // Uses fetchWithRetry
+        if (existingList) {
+            const errorMessage = `Failed to create list: The list named "${listTitle}" already exists with ID ${existingList.id}.`;
             console.warn(`${LOG_PREFIX} WARN: [${FN_NAME}] ${errorMessage}`);
             throw new Error(errorMessage);
         }
@@ -180,17 +180,17 @@ const createList = async (accessToken, listTitle, listDescription) => {
 };
 
 /**
- * Fetches the ID of a TMDB list given its title for the authenticated user.
+ * Finds a TMDB list by its title for the authenticated user.
  *
  * @async
- * @function getListId
+ * @function findList
  * @param {object} accessToken - The TMDB user access token object (containing `access_token` and `account_id`).
  * @param {string} listTitle - The title of the list to find.
- * @returns {Promise<number|null>} A promise that resolves with the list ID if found, or null otherwise.
+ * @returns {Promise<{id: number, number_of_items: number}|null>} A promise that resolves with the list if found, or null otherwise.
  * @throws {Error} If an API error occurs during fetching or if the response format is unexpected.
  */
-const getListId = async (accessToken, listTitle) => { 
-    const FN_NAME = "getListId";
+const findList = async (accessToken, listTitle) => { 
+    const FN_NAME = "findList";
     try {
         const url = `${TMDB_API_CONFIG.BASE_URL_V4}/account/${accessToken.account_id}/lists?page=1`;
         const options = { method: 'GET', headers: { accept: 'application/json', Authorization: `Bearer ${accessToken.access_token}`}};
@@ -207,7 +207,7 @@ const getListId = async (accessToken, listTitle) => {
         // Logging for found/not found can be verbose if called many times, keep it minimal or conditional.
         // if (foundList) console.log(`${LOG_PREFIX} DEBUG: [${FN_NAME}] Found list "${listTitle}" with ID: ${foundList.id}.`);
         // else console.log(`${LOG_PREFIX} DEBUG: [${FN_NAME}] List "${listTitle}" not found.`);
-        return foundList ? foundList.id : null;
+        return foundList ?? null;
     } catch (error) {
         if (error.message.startsWith('TMDB API Error') || error.message.startsWith('Unexpected TMDB response format')) {
             throw error;
@@ -310,8 +310,8 @@ const getMovieIdsFromTmdbCollection = async (apiKey, collectionId, collectionNam
  *
  * @async
  * @function getMovieIds
- * @param {Array<{title: string, year: string|null}>} moviesListParam - An array of movie objects,
- * where each object has a `title` and an optional `year`.
+ * @param {Array<{title: string, year: string|null, tmdbId?: number|null}>} moviesListParam - An array of movie objects,
+ * where each object has a `title` and an optional `year`. If it has a `tmdbId`, that is used without searching.
  * @returns {Promise<{
 * successfulIds: Array<number>,
 * notFoundTitles: Array<{title: string, year: string|null}>,
@@ -416,6 +416,12 @@ export const getMovieIds = async (moviesListParam) => {
        let movieFoundThisIteration = false; // Flag to track if a TMDB ID was found for the current rawTitle
 
        try {
+           // Some sources (Wikidata) already give the TMDB ID, so there is nothing to search for.
+           if (movie?.tmdbId) {
+               successfulIds.add(movie.tmdbId);
+               continue;
+           }
+
            // Skip if the raw title itself is missing
            if (!rawTitle) {
                failedToSearchTitles.push({ title: 'N/A (Title Missing)', year: rawScrapedYear || 'N/A', reason: 'Missing title data from scraper' });
@@ -619,7 +625,8 @@ const updateList = async (accessToken, listData, idLookupResult) => {
             throw new Error('Title for list was not provided in the listData.');
         }
         // console.log(`${LOG_PREFIX} DEBUG: [${FN_NAME}] Getting List ID for "${listTitle}"`);
-        listId = await getListId(accessToken, listTitle); // Uses fetchWithRetry
+        const list = await findList(accessToken, listTitle); // Uses fetchWithRetry
+        listId = list?.id;
         if (!listId) {
             throw new Error(`List with name: "${listTitle}" does not exist and cannot be updated.`);
         }
@@ -632,6 +639,11 @@ const updateList = async (accessToken, listData, idLookupResult) => {
                 console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] No movie IDs to add to list "${listTitle}". Skipping update.`);
             }
             return { itemsAttemptedCount, itemsSuccessfullyAddedCount: itemsSuccessfullyAddedOrConfirmedCount, movieLookupFailures };
+        }
+
+        // Losing most of a list is far more likely to be a problem with the source, or with the TMDB search, than a real change.
+        if (movieIdsToUpdate.length < list.number_of_items / 2) {
+            throw new Error(`"${listTitle}" would shrink from ${list.number_of_items} to ${movieIdsToUpdate.length} films, so it was left as it was. If that is right, empty the list on TMDB and run the script again.`);
         }
 
         console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] Clearing list ID ${listId} ("${listTitle}") with ${itemsAttemptedCount} items to preserve order of movies.`);
@@ -791,7 +803,7 @@ const updateList = async (accessToken, listData, idLookupResult) => {
         // Return all relevant stats on successful completion of all batches.
         return { itemsAttemptedCount, itemsSuccessfullyAddedCount: itemsSuccessfullyAddedOrConfirmedCount, movieLookupFailures };
 
-    } catch (error) { // Outer catch for setup errors (e.g., getListId) or errors propagated from critical batch failures
+    } catch (error) { // Outer catch for setup errors (e.g., findList) or errors propagated from critical batch failures
         const currentListTitle = listData?.title || 'Unknown Title (listData or listData.title missing in catch)';
         // Ensure all relevant stats are attached to the error object before re-throwing.
         error.movieLookupFailures = error.movieLookupFailures || movieLookupFailures;
@@ -803,6 +815,7 @@ const updateList = async (accessToken, listData, idLookupResult) => {
             error.message.startsWith('One or more batches had critical API failures') ||
             error.message.includes('not provided in the listData') || 
             error.message.includes('does not exist and cannot be updated') || 
+            error.message.includes('so it was left as it was') || 
             error.message.startsWith('Failed to get list ID for') ) {
             throw error;
         }
@@ -857,7 +870,7 @@ export const createOrUpdateList = async (accessToken, listData) => {
 
     try {
         console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] Starting processing for list: "${listData.title}"`);
-        let listId = await getListId(accessToken, listData.title); // Uses fetchWithRetry
+        let listId = (await findList(accessToken, listData.title))?.id; // Uses fetchWithRetry
 
         if (!listId) {
             console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] List "${listData.title}" not found. Attempting to create...`);

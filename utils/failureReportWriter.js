@@ -13,13 +13,14 @@ import path from 'path';     // Core Node.js module for working with file and di
  * containing two arrays:
  * - `notFoundTitles`: Movies for which TMDB search yielded no results.
  * - `failedToSearchTitles`: Movies for which an error occurred during the TMDB search attempt.
+ * @param {string} [folder='.'] - The folder to write the report to.
  * @returns {Promise<void>} A promise that resolves when the report has been written, or rejects if writing fails.
  * The function logs success or failure to the console.
  */
-export const writeFailureReport = async (failuresByListTitle) => {
+export const writeFailureReport = async (failuresByListTitle, folder = '.') => {
     // Define a fixed filename for the report. This file will be overwritten on each run.
     // If a history of reports is desired, a timestamp could be re-introduced into the filename.
-    const reportFilename = `TMDB_List_Failure_Report.md`;
+    const reportFilename = path.join(folder, 'TMDB_List_Failure_Report.md');
     
     // Initialize report content with a main title and the current date/time.
     let reportContent = `# TMDB Movie ID Lookup Failure Report (${new Date().toLocaleString()})\n\n`;
