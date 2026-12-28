@@ -17,10 +17,11 @@ import path from 'path';
  * - `searchYear`: The year used in the search (if any)
  * - `selectedMovie`: The movie that was selected (highest vote count)
  * - `allMatches`: Array of all movies that matched the search criteria
+ * @param {string} [folder='.'] - The folder to write the report to.
  * @returns {Promise<void>} A promise that resolves when the report has been written, or rejects if writing fails.
  */
-export const writeMultipleMatchesReport = async (multipleMatchesByListTitle) => {
-    const reportFilename = `TMDB_Multiple_Matches_Report.md`;
+export const writeMultipleMatchesReport = async (multipleMatchesByListTitle, folder = '.') => {
+    const reportFilename = path.join(folder, 'TMDB_Multiple_Matches_Report.md');
     
     let reportContent = `# TMDB Multiple Matches Report (${new Date().toLocaleString()})\n\n`;
     reportContent += `This report shows movies that had multiple TMDB matches with the same title and year. The movie with the highest vote count was automatically selected, but you may want to manually review these to ensure the correct movie was chosen.\n\n`;

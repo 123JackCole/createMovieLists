@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeTitleForSearch } from './titleSanitizer.js'; // Adjust path if necessary
+import { normalizeTitleForSearch } from '../../utils/titleSanitizer.js';
 
 describe('normalizeTitleForSearch()', () => {
     // Test Suite for Basic Title and Year Handling
@@ -130,13 +130,14 @@ describe('normalizeTitleForSearch()', () => {
         test('should flag "Eclipse Series 1: Early Films" as likely collection and sanitize prefix', () => {
             const result = normalizeTitleForSearch('Eclipse Series 1: Early Films', 'N/A');
             assert.strictEqual(result.isLikelyCollection, true);
-            assert.strictEqual(result.sanitizedTitle, 'Early'); // "Eclipse Series 1:" and " Films" removed
+            assert.strictEqual(result.sanitizedTitle, 'Early Films'); // Only the "Eclipse Series 1:" prefix is removed
         });
         
         test('should flag "X Films by Y" as likely collection', () => {
             const result = normalizeTitleForSearch('Three Films by Director Name', 'N/A');
             assert.strictEqual(result.isLikelyCollection, true);
-            assert.strictEqual(result.sanitizedTitle, 'Director Name'); // "Three Films by " removed by regex
+            // Kept whole: searching for just the name could add an unrelated film to the list.
+            assert.strictEqual(result.sanitizedTitle, 'Three Films by Director Name');
         });
 
         test('should handle slash-separated titles and flag as likely collection', () => {
@@ -175,7 +176,7 @@ describe('normalizeTitleForSearch()', () => {
         test('should handle "W. C. Fields—Six Short Films"', () => {
             const result = normalizeTitleForSearch('W. C. Fields—Six Short Films', '1933');
             assert.deepStrictEqual(result, {
-                sanitizedTitle: 'W. C. Fields—', // Current regex removes ": Six Short Films"
+                sanitizedTitle: 'W. C. Fields—Six Short Films',
                 searchYear: '1933',
                 isLikelyCollection: true
             });

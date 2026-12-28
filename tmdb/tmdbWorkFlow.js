@@ -21,6 +21,7 @@ const LOG_PREFIX = "[TMDBWorkflow]";
  * - `movieData`: An array of movie objects (e.g., `{title: string, year: string|null}`) scraped from a source.
  * @returns {Promise<void>} A promise that resolves when all processing is complete.
  * The function primarily performs side effects like logging, API calls, and file writing.
+ * @throws {Error} If the TMDB login fails.
  */
 export const processScrapedData = async (scrapedDataArray) => {
     let accessToken;
@@ -30,7 +31,7 @@ export const processScrapedData = async (scrapedDataArray) => {
         console.log(`${LOG_PREFIX} INFO: TMDB Authentication successful.`);
     } catch (authError) {
         console.error(`${LOG_PREFIX} ERROR: TMDB Authentication failed. Cannot process lists. Error: ${authError.message}`, authError.stack || '');
-        return; // Stop processing if authentication fails
+        throw authError; // Nothing can be updated without a login, so let the script end with an error
     }
 
     // Array to store detailed statistics for each list processed

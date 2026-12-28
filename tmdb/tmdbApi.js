@@ -1,7 +1,11 @@
 import { TMDB_API_CONFIG } from '../config/config.js';
 import { normalizeTitleForSearch } from '../utils/titleSanitizer.js';
+import { rateTitleMatch, TITLE_MATCH } from '../utils/titleMatch.js';
 
 const LOG_PREFIX = "[TMDBApi]";
+
+// Sources and TMDB can disagree about a year. Further apart than this, it is another film with the same title.
+const MAX_YEARS_APART = 5;
 
 // --- Helper Functions ---
 
@@ -151,9 +155,9 @@ const createList = async (accessToken, listTitle, listDescription) => {
     const FN_NAME = "createList";
     try {
         // console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] Checking if list "${listTitle}" already exists...`);
-        const existingListId = await getListId(accessToken, listTitle); // Uses fetchWithRetry
-        if (existingListId) {
-            const errorMessage = `Failed to create list: The list named "${listTitle}" already exists with ID ${existingListId}.`;
+        const existingList = await findList(accessToken, listTitle); // Uses fetchWithRetry
+        if (existingList) {
+            const errorMessage = `Failed to create list: The list named "${listTitle}" already exists with ID ${existingList.id}.`;
             console.warn(`${LOG_PREFIX} WARN: [${FN_NAME}] ${errorMessage}`);
             throw new Error(errorMessage);
         }
@@ -180,17 +184,17 @@ const createList = async (accessToken, listTitle, listDescription) => {
 };
 
 /**
- * Fetches the ID of a TMDB list given its title for the authenticated user.
+ * Finds a TMDB list by its title for the authenticated user.
  *
  * @async
- * @function getListId
+ * @function findList
  * @param {object} accessToken - The TMDB user access token object (containing `access_token` and `account_id`).
  * @param {string} listTitle - The title of the list to find.
- * @returns {Promise<number|null>} A promise that resolves with the list ID if found, or null otherwise.
+ * @returns {Promise<{id: number, number_of_items: number}|null>} A promise that resolves with the list if found, or null otherwise.
  * @throws {Error} If an API error occurs during fetching or if the response format is unexpected.
  */
-const getListId = async (accessToken, listTitle) => { 
-    const FN_NAME = "getListId";
+const findList = async (accessToken, listTitle) => { 
+    const FN_NAME = "findList";
     try {
         const url = `${TMDB_API_CONFIG.BASE_URL_V4}/account/${accessToken.account_id}/lists?page=1`;
         const options = { method: 'GET', headers: { accept: 'application/json', Authorization: `Bearer ${accessToken.access_token}`}};
@@ -207,7 +211,7 @@ const getListId = async (accessToken, listTitle) => {
         // Logging for found/not found can be verbose if called many times, keep it minimal or conditional.
         // if (foundList) console.log(`${LOG_PREFIX} DEBUG: [${FN_NAME}] Found list "${listTitle}" with ID: ${foundList.id}.`);
         // else console.log(`${LOG_PREFIX} DEBUG: [${FN_NAME}] List "${listTitle}" not found.`);
-        return foundList ? foundList.id : null;
+        return foundList ?? null;
     } catch (error) {
         if (error.message.startsWith('TMDB API Error') || error.message.startsWith('Unexpected TMDB response format')) {
             throw error;
@@ -310,8 +314,8 @@ const getMovieIdsFromTmdbCollection = async (apiKey, collectionId, collectionNam
  *
  * @async
  * @function getMovieIds
- * @param {Array<{title: string, year: string|null}>} moviesListParam - An array of movie objects,
- * where each object has a `title` and an optional `year`.
+ * @param {Array<{title: string, year: string|null, tmdbId?: number|null}>} moviesListParam - An array of movie objects,
+ * where each object has a `title` and an optional `year`. If it has a `tmdbId`, that is used without searching.
  * @returns {Promise<{
 * successfulIds: Array<number>,
 * notFoundTitles: Array<{title: string, year: string|null}>,
@@ -357,13 +361,13 @@ export const getMovieIds = async (moviesListParam) => {
 
    /**
      * Helper function to select the best movie from search results
-     * Prioritizes movies with higher vote counts, especially when multiple movies 
-     * have the same title and year
+     * Keeps the results whose title fits best, then takes the one with the most votes
+     * @param {string} searchTitle - The title that was searched for
      * @param {Array} results - Array of movie results from TMDB
      * @param {string|null} searchYear - The year used in the search
      * @returns {Object|null} Object containing selectedMovie, hasMultipleMatches, and allMatches
      */
-    const selectBestMovie = (results, searchYear = null) => {
+    const selectBestMovie = (searchTitle, results, searchYear = null) => {
         if (!results || results.length === 0) return null;
         
         // If searching with a specific year, filter results to that year first
@@ -375,6 +379,10 @@ export const getMovieIds = async (moviesListParam) => {
             }
         }
         
+        // TMDB also returns loosely related films, so votes only decide between equally good titles.
+        const titleMatch = Math.max(...candidateMovies.map(m => rateTitleMatch(searchTitle, m)));
+        candidateMovies = candidateMovies.filter(m => rateTitleMatch(searchTitle, m) === titleMatch);
+
         // Store the original first movie before sorting to check if ordering changed
         const originalFirstMovie = candidateMovies[0];
         
@@ -404,9 +412,49 @@ export const getMovieIds = async (moviesListParam) => {
         
         return {
             selectedMovie,
+            titleMatch,
             hasMultipleMatches: isProblematicOrdering, // Only flag as "multiple matches" when ordering was problematic
             allMatches: candidateMovies
         };
+    };
+
+   /**
+     * Searches TMDB for one title: in its year, a year either side, then in any year.
+     * An exact title wins over a partial one, and a partial one over a result that only shares the year.
+     * The search in any year only counts for an exact title, and never for a film from a very different year.
+     * @returns {Promise<Object|null>} The best result, with the `searchYear` that found it, or null
+     */
+    const searchForMovie = async (searchTitle, year) => {
+        const years = year ? [year, String(Number(year) + 1), String(Number(year) - 1), null] : [null];
+        const isNearYear = (m) => !year || Math.abs(Number(m.release_date?.slice(0, 4)) - Number(year)) <= MAX_YEARS_APART;
+        let best = null;
+        for (const searchYear of years) {
+            if (!searchYear && best?.titleMatch === TITLE_MATCH.PARTIAL) break;
+            let url = `${TMDB_API_CONFIG.BASE_URL_V3}/search/movie?api_key=${apiKey}&query=${encodeURIComponent(searchTitle)}&include_adult=false&language=en-US&page=1`;
+            if (searchYear) url += `&year=${searchYear}&primary_release_year=${searchYear}`;
+            try {
+                const data = await fetchWithRetry(
+                    url,
+                    { method: 'GET', headers: { accept: 'application/json' } },
+                    { movieTitle: searchTitle, actionDescription: `search for movie "${searchTitle}" (Year: ${searchYear || 'Any'})` }
+                );
+                const result = selectBestMovie(searchTitle, searchYear ? data.results : data.results?.filter(isNearYear), searchYear);
+                if (!result || (!searchYear && result.titleMatch !== TITLE_MATCH.EXACT)) continue;
+                if (!best || result.titleMatch > best.titleMatch) best = { ...result, searchYear };
+                if (best.titleMatch === TITLE_MATCH.EXACT) break;
+            } catch (error) {
+                // fetchWithRetry has already logged this.
+            }
+        }
+        return best;
+    };
+
+    /** Adds a search result to the list, and to the report if other films fitted equally well. */
+    const addMovie = (movie, searchTerm, { selectedMovie, hasMultipleMatches, allMatches, searchYear }) => {
+        successfulIds.add(selectedMovie.id);
+        if (hasMultipleMatches) {
+            multipleMatches.push({ originalTitle: movie.title, originalYear: movie.year, searchTerm, searchYear, selectedMovie, allMatches });
+        }
     };
 
    // Iterate over each movie scraped from the source websites
@@ -416,6 +464,12 @@ export const getMovieIds = async (moviesListParam) => {
        let movieFoundThisIteration = false; // Flag to track if a TMDB ID was found for the current rawTitle
 
        try {
+           // Some sources (Wikidata) already give the TMDB ID, so there is nothing to search for.
+           if (movie?.tmdbId) {
+               successfulIds.add(movie.tmdbId);
+               continue;
+           }
+
            // Skip if the raw title itself is missing
            if (!rawTitle) {
                failedToSearchTitles.push({ title: 'N/A (Title Missing)', year: rawScrapedYear || 'N/A', reason: 'Missing title data from scraper' });
@@ -430,114 +484,23 @@ export const getMovieIds = async (moviesListParam) => {
                continue;
            }
            
-           // --- Attempt 1: Movie Search with initial sanitized title and year variations ---
-           // Prepare an array of years to try: the initial search year, year+1, year-1, and null (for no year).
-           const searchYearsToTry = [initialSearchYear];
-           if (initialSearchYear && /^\d{4}$/.test(initialSearchYear)) { // Check if initialSearchYear is a valid 4-digit year
-               searchYearsToTry.push(String(parseInt(initialSearchYear, 10) + 1));
-               searchYearsToTry.push(String(parseInt(initialSearchYear, 10) - 1));
-           }
-           // Filter out null/undefined years and ensure uniqueness, then add `null` if not already present to try a yearless search.
-           const uniqueSearchYears = [...new Set(searchYearsToTry.filter(yr => yr != null))]; // `!= null` checks for both null and undefined
-           if (!uniqueSearchYears.includes(null)) { // Ensure a search without a year is attempted
-               uniqueSearchYears.push(null);
+           // --- Attempt 1: Movie search, trying the years around the source's year too ---
+           const result = await searchForMovie(initialSanitizedTitle, initialSearchYear);
+           if (result) {
+               addMovie(movie, initialSanitizedTitle, result);
+               movieFoundThisIteration = true;
            }
 
-           for (const currentSearchYear of uniqueSearchYears) {
-               if (movieFoundThisIteration) break; // If found in a previous year attempt, skip further year variations for this title
-
-               const encodedTitle = encodeURIComponent(initialSanitizedTitle);
-               let movieSearchUrl = `${TMDB_API_CONFIG.BASE_URL_V3}/search/movie?api_key=${apiKey}&query=${encodedTitle}&include_adult=false&language=en-US&page=1`;
-               if (currentSearchYear) {
-                   movieSearchUrl += `&year=${currentSearchYear}&primary_release_year=${currentSearchYear}`;
-               }
-               
-               try {
-                   const movieData = await fetchWithRetry(
-                       movieSearchUrl,
-                       { method: 'GET', headers: { accept: 'application/json' } },
-                       { movieTitle: initialSanitizedTitle, actionDescription: `search for movie "${initialSanitizedTitle}" (Year: ${currentSearchYear || 'Any'})` }
-                   );
-                   if (movieData.results?.length > 0) {
-                       const result = selectBestMovie(movieData.results, currentSearchYear);
-                       if (result) {
-                           const { selectedMovie, hasMultipleMatches, allMatches } = result;
-                           
-                           successfulIds.add(selectedMovie.id);
-                           movieFoundThisIteration = true;
-                           
-                           // Track multiple matches for reporting
-                           if (hasMultipleMatches) {
-                               multipleMatches.push({
-                                   originalTitle: rawTitle,
-                                   originalYear: rawScrapedYear,
-                                   searchTerm: initialSanitizedTitle,
-                                   searchYear: currentSearchYear,
-                                   selectedMovie,
-                                   allMatches
-                               });
-                           }
-                       }
-                   }
-               } catch (movieSearchError) {
-                   // Errors from fetchWithRetry (after retries or for non-retryable issues) are already logged by it.
-                   // No additional logging here unless specific to this search failing.
-               }
-           }
-
-           // --- Attempt 2: If not found and original title contained '&', split and search parts ---
-           // This handles titles like "Film A & Film B" by searching for "Film A" and "Film B" separately.
+           // --- Attempt 2: If not found and the title contains '&', search for each part until one is found ---
            if (!movieFoundThisIteration && rawTitle.includes(' & ')) {
-               const parts = rawTitle.split(' & ').map(p => p.trim()).filter(p => p.length > 0);
-               
-               for (const partTitle of parts) {
-                   // Sanitize and determine search year for each part individually.
-                   const { sanitizedTitle: partSanitized, searchYear: partInitialSearchYear } = normalizeTitleForSearch(partTitle, rawScrapedYear);
-                   if (!partSanitized) continue; // Skip if a part becomes empty after sanitization
-
-                   const partSearchYearsToTry = [partInitialSearchYear];
-                    if (partInitialSearchYear && /^\d{4}$/.test(partInitialSearchYear)) {
-                       partSearchYearsToTry.push(String(parseInt(partInitialSearchYear, 10) + 1));
-                       partSearchYearsToTry.push(String(parseInt(partInitialSearchYear, 10) - 1));
+               for (const partTitle of rawTitle.split(' & ').map(p => p.trim()).filter(Boolean)) {
+                   const { sanitizedTitle: partSanitized, searchYear: partYear } = normalizeTitleForSearch(partTitle, rawScrapedYear);
+                   const partResult = partSanitized ? await searchForMovie(partSanitized, partYear) : null;
+                   if (partResult) {
+                       addMovie(movie, partSanitized, partResult);
+                       movieFoundThisIteration = true;
+                       break;
                    }
-                   const uniquePartSearchYears = [...new Set(partSearchYearsToTry.filter(yr => yr != null))];
-                   if (!uniquePartSearchYears.includes(null)) uniquePartSearchYears.push(null);
-
-                   for (const currentPartSearchYear of uniquePartSearchYears) {
-                       if (movieFoundThisIteration && parts.length > 1) break; // If one part is found, we might consider the original "multi-title" entry handled.
-
-                       const encodedPartTitle = encodeURIComponent(partSanitized);
-                       let partSearchUrl = `${TMDB_API_CONFIG.BASE_URL_V3}/search/movie?api_key=${apiKey}&query=${encodedPartTitle}&include_adult=false&language=en-US&page=1`;
-                       if (currentPartSearchYear) partSearchUrl += `&year=${currentPartSearchYear}&primary_release_year=${currentPartSearchYear}`;
-
-                       try {
-                           const movieData = await fetchWithRetry( partSearchUrl, { method: 'GET', headers: { accept: 'application/json' } }, { movieTitle: partSanitized, actionDescription: `search for movie part "${partSanitized}" (Year: ${currentPartSearchYear || 'Any'})` });
-                           if (movieData.results?.length > 0) {
-                               const result = selectBestMovie(movieData.results, currentPartSearchYear);
-                               if (result) {
-                                   const { selectedMovie, hasMultipleMatches, allMatches } = result;
-                                   
-                                   successfulIds.add(selectedMovie.id);
-                                   movieFoundThisIteration = true;
-                                   
-                                   // Track multiple matches for parts too
-                                   if (hasMultipleMatches) {
-                                       multipleMatches.push({
-                                           originalTitle: rawTitle,
-                                           originalYear: rawScrapedYear,
-                                           searchTerm: partSanitized,
-                                           searchYear: currentPartSearchYear,
-                                           selectedMovie,
-                                           allMatches
-                                       });
-                                   }
-                                   
-                                   if (uniquePartSearchYears.length > 1) break; // Found this part with a year, no need to try other years for *this part*.
-                               }
-                           }
-                       } catch (partSearchError) { /* Logged by fetchWithRetry */ }
-                   }
-                   if (movieFoundThisIteration && parts.length > 1) break; // If one part of an '&' title is found, stop searching other parts.
                }
            }
 
@@ -619,7 +582,8 @@ const updateList = async (accessToken, listData, idLookupResult) => {
             throw new Error('Title for list was not provided in the listData.');
         }
         // console.log(`${LOG_PREFIX} DEBUG: [${FN_NAME}] Getting List ID for "${listTitle}"`);
-        listId = await getListId(accessToken, listTitle); // Uses fetchWithRetry
+        const list = await findList(accessToken, listTitle); // Uses fetchWithRetry
+        listId = list?.id;
         if (!listId) {
             throw new Error(`List with name: "${listTitle}" does not exist and cannot be updated.`);
         }
@@ -632,6 +596,11 @@ const updateList = async (accessToken, listData, idLookupResult) => {
                 console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] No movie IDs to add to list "${listTitle}". Skipping update.`);
             }
             return { itemsAttemptedCount, itemsSuccessfullyAddedCount: itemsSuccessfullyAddedOrConfirmedCount, movieLookupFailures };
+        }
+
+        // Losing most of a list is far more likely to be a problem with the source, or with the TMDB search, than a real change.
+        if (movieIdsToUpdate.length < list.number_of_items / 2) {
+            throw new Error(`"${listTitle}" would shrink from ${list.number_of_items} to ${movieIdsToUpdate.length} films, so it was left as it was. If that is right, empty the list on TMDB and run the script again.`);
         }
 
         console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] Clearing list ID ${listId} ("${listTitle}") with ${itemsAttemptedCount} items to preserve order of movies.`);
@@ -791,7 +760,7 @@ const updateList = async (accessToken, listData, idLookupResult) => {
         // Return all relevant stats on successful completion of all batches.
         return { itemsAttemptedCount, itemsSuccessfullyAddedCount: itemsSuccessfullyAddedOrConfirmedCount, movieLookupFailures };
 
-    } catch (error) { // Outer catch for setup errors (e.g., getListId) or errors propagated from critical batch failures
+    } catch (error) { // Outer catch for setup errors (e.g., findList) or errors propagated from critical batch failures
         const currentListTitle = listData?.title || 'Unknown Title (listData or listData.title missing in catch)';
         // Ensure all relevant stats are attached to the error object before re-throwing.
         error.movieLookupFailures = error.movieLookupFailures || movieLookupFailures;
@@ -803,6 +772,7 @@ const updateList = async (accessToken, listData, idLookupResult) => {
             error.message.startsWith('One or more batches had critical API failures') ||
             error.message.includes('not provided in the listData') || 
             error.message.includes('does not exist and cannot be updated') || 
+            error.message.includes('so it was left as it was') || 
             error.message.startsWith('Failed to get list ID for') ) {
             throw error;
         }
@@ -857,7 +827,7 @@ export const createOrUpdateList = async (accessToken, listData) => {
 
     try {
         console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] Starting processing for list: "${listData.title}"`);
-        let listId = await getListId(accessToken, listData.title); // Uses fetchWithRetry
+        let listId = (await findList(accessToken, listData.title))?.id; // Uses fetchWithRetry
 
         if (!listId) {
             console.log(`${LOG_PREFIX} INFO: [${FN_NAME}] List "${listData.title}" not found. Attempting to create...`);
