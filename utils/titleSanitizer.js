@@ -105,6 +105,7 @@ export const normalizeTitleForSearch = (rawTitle, scrapedYear) => {
    normalizedTitle = normalizedTitle.replace(/\s*\(4K Ultra HD\/BD\)/gi, '');
    normalizedTitle = normalizedTitle.replace(/\s*\(4K Ultra HD\)/gi, '');
    normalizedTitle = normalizedTitle.replace(/\s*4K Ultra HD/gi, ''); // More aggressive removal for "Title 4K Ultra HD"
+   normalizedTitle = normalizedTitle.replace(/\s+4K UHD$/i, ''); // e.g., "La Notte 4K UHD"
    normalizedTitle = normalizedTitle.replace(/\s*\(UHD\/BD\)/gi, '');
    normalizedTitle = normalizedTitle.replace(/\s*\(UHD\)/gi, '');
    normalizedTitle = normalizedTitle.replace(/\s*\(Blu-ray\/DVD Combo\)/gi, '');
