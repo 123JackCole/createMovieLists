@@ -15,7 +15,7 @@ Vinegar Syndrome used to be covered too, and will return once its scraper has be
 ## How it works
 
 - **Cleaning titles.** Shop titles carry extras such as "(Limited Edition)" or "4K Ultra HD". These are removed before searching.
-- **Matching.** Each film is searched by title and year, then by the year after and before, then without a year. If several films match, the one with the most votes wins. Box sets are split into their films where the source lists them, or looked up as a TMDB collection.
+- **Matching.** Each film is searched by title and year, then by the year after and before, then without a year. The closest title wins, and votes decide between films with the same title. When the source gives a year, a film from a very different year is never used. Box sets are split into their films where the source lists them, or looked up as a TMDB collection.
 - **Reports.** `TMDB_List_Failure_Report.md` lists films that weren't found. `TMDB_Multiple_Matches_Report.md` lists the ones worth a second look.
 - **Going easy on the sources.** The script pauses between pages and stops when a site asks it to. If a source can't be read in full, it is skipped and its TMDB list is left as it was. The same goes for a list that would lose more than half of its films, which usually means something went wrong.
 
